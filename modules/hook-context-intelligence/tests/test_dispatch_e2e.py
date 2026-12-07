@@ -268,3 +268,77 @@ class TestKillAndRestart:
                     server2.shutdown()
                     server2.server_close()
                 await d.close()
+
+
+@pytest.mark.parametrize("enabled", [False, True, None], ids=["off", "on", "omitted"])
+async def test_recording_hook_switch_at_ready(tmp_path, enabled):
+    """r3: no subscriptions is stronger than no output from subscribed handlers."""
+    from copy import deepcopy
+    from secrets import token_hex
+
+    from amplifier_core import AmplifierSession, HookResult
+    from amplifier_module_hook_context_intelligence import mount, on_session_ready
+    from context_intelligence.tool_resolver import ToolConfigResolver, resolve_query_connection
+
+    store = _EventStore()
+    server = _start_server(0, store)
+    url = f"http://127.0.0.1:{server.server_port}"
+    route = {"url": url, "api_key": token_hex(16), "include": ["**"]}
+    config = {
+        "base_path": str(tmp_path / "capture"),
+        "forwarding_log_dir": str(tmp_path / "diagnostics"),
+        "destinations": {"kept": route, "excluded": {**route, "exclude": ["**"]}},
+    }
+    if enabled is not None:
+        config["enabled"] = enabled
+    original = deepcopy(config)
+    session = AmplifierSession({"session": {"orchestrator": "unused", "context": "unused"}})
+    c = session.coordinator
+    c.register_capability("session.working_dir", str(tmp_path))
+    seen = []
+
+    async def independent(event, data):
+        seen.append(event)
+        return HookResult(action="continue")
+
+    unregister = c.hooks.register("session:start", independent, name="independent")
+    before = c.hooks.list_handlers()
+    try:
+        cleanup = await mount(c, config)
+        try:
+            await on_session_ready(c)
+            after = c.hooks.list_handlers()
+            if enabled is False:
+                assert after == before, "Disabled recording must not add any handler"
+            else:
+                assert after["session:start"].count("LoggingHandler") == 1
+            state = c.get_capability("context_intelligence._hook_state") or {}
+            handler = state.get("logging_handler")
+            dispatchers = [d._name for d in handler._dispatchers] if handler is not None else []
+            assert dispatchers == ([] if enabled is False else ["kept"])
+            resolver = c.get_capability("context_intelligence.hook_config_resolver")
+            reader = resolve_query_connection(
+                resolver, ToolConfigResolver({}, c), source_name="kept"
+            )
+            assert reader.url == url
+            await c.hooks.emit("session:start", {"session_id": "r3-switch", "marker": "eligible"})
+            await c.hooks.emit(
+                "llm:stream_block_delta", {"session_id": "r3-switch", "marker": "filtered"}
+            )
+        finally:
+            await cleanup()
+        assert seen == ["session:start"]
+        assert "independent" in c.hooks.list_handlers()["session:start"]
+        assert config == original
+        expected = [] if enabled is False else ["eligible"]
+        assert [row["data"]["marker"] for row in store.snapshot()] == expected
+        files = list((tmp_path / "capture").rglob("events.jsonl"))
+        assert [
+            json.loads(line)["data"]["marker"] for f in files for line in f.read_text().splitlines()
+        ] == expected
+        if enabled is False:
+            assert not any(path.is_file() for path in tmp_path.rglob("*"))
+    finally:
+        unregister()
+        server.shutdown()
+        server.server_close()

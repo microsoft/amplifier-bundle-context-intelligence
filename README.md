@@ -2,13 +2,13 @@
 
 An [Amplifier](https://github.com/microsoft/amplifier) bundle that captures session events as structured data for analysis and querying.
 
-The bundle writes every session event to a local JSONL log and — when one or more **destinations** are configured — fans those events out to one or more [Context Intelligence Server](https://github.com/microsoft/amplifier-context-intelligence) instances for graph storage and blob management. Each session is routed to every destination whose `.gitignore`-style include/exclude patterns match the session's working directory, so different projects can flow to different servers (or to none) while local capture always happens.
+By default, the recording hook writes eligible session events to a local JSONL log and sends them to every configured [Context Intelligence Server](https://github.com/microsoft/amplifier-context-intelligence) whose include/exclude rules match the session's working directory. To pause both kinds of recording without removing destinations, [disable the hook](#recording-hook-switch).
 
 ---
 
 ## What it does
 
-| Always active | When one or more `destinations` are configured |
+| When recording is enabled | With configured destinations (read access does not require recording) |
 |---------------|------------------------------------------------|
 | Writes `events.jsonl` + `metadata.json` per session, both tagged with `workspace` | Fans each session's events out to every destination whose include/exclude patterns match the session's working directory |
 | | Enables graph-powered Cypher queries via `graph_query` tool |
@@ -423,6 +423,23 @@ resolver.session_dir("abc-123")     # Path to a session's CI directory
 
 The `config` dict passed to `mount()` uses the same keys as the `overrides.hook-context-intelligence.config` block in `settings.yaml`. The hook is a **pure mount-config consumer**: it reads only this config dict (plus coordinator capabilities) and does **not** read environment variables or `settings.yaml` itself. Environment variables reach the config only because the shipped behavior YAML (and any `settings.yaml` override) reference them through `${VAR}` / `${VAR:default}` placeholders, which the Amplifier app-cli expands before `mount()` is called. There is **no** automatic `AMPLIFIER_CONTEXT_INTELLIGENCE_<KEY>` → config-key mapping — an env var with no corresponding `${VAR}` placeholder in the active config never reaches the hook. The **Env var** column below names the variable each shipped placeholder reads.
 
+#### Recording hook switch
+
+| Key under `overrides.hook-context-intelligence.config` | Type | Default |
+|---|---|---|
+| `enabled` | YAML boolean | `true` |
+
+```yaml
+overrides:
+  hook-context-intelligence:
+    config:
+      enabled: false
+```
+
+**Recording contract (P2-INSTALLER-BUNDLE-OUTPUTS-1 r3).** On a fresh session with `enabled: false`, the hook registers no recording handlers and starts no recording dispatchers, even if a destination matches. It neither creates local capture files nor sends new events. A handler that stays registered but drops its input does not meet this contract. With `true` or no override, the usual handlers, event filters and destination rules apply.
+
+The switch does not edit saved destinations, delete records, disable native Amplifier history, or remove authorized read access. Start a new session for a changed setting; it does not unsubscribe a running session or recall a pending send. Re-enabling records new events without backfilling events from a disabled session.
+
 #### Server forwarding — `destinations`
 
 `destinations` is a dict keyed by destination name, under `overrides.hook-context-intelligence.config`. Each value is a dict with these keys:
@@ -452,7 +469,7 @@ overrides:
           include: ["**/work/"]           # only sessions under a "work" directory
 ```
 
-**Routing.** For each session the hook derives a match key from the session's working directory (the `session.working_dir` capability) and tests it against every destination. A destination is **active** for a session iff the working dir matches an `include` pattern **and** does not match an `exclude` pattern — **exclude wins, per destination**. The session's events are sent to **every** active destination (true fan-out): a session can match zero, one, or several. **Local JSONL is always written**, regardless of how many destinations match.
+**Routing.** For each session the hook derives a match key from the session's working directory (the `session.working_dir` capability) and tests it against every destination. A destination is **active** for a session iff the working dir matches an `include` pattern **and** does not match an `exclude` pattern — **exclude wins, per destination**. The session's events are sent to **every** active destination (true fan-out): a session can match zero, one, or several. When the recording hook is enabled, it writes local JSONL regardless of how many destinations match.
 
 **Pattern semantics — `.gitignore` rules.** `include` / `exclude` patterns use `.gitignore` (gitwildmatch) semantics, matched against the session's working **directory**:
 
