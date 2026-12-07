@@ -306,6 +306,7 @@ async def test_recording_hook_switch_at_ready(tmp_path, enabled):
     try:
         cleanup = await mount(c, config)
         try:
+            await c.hooks.emit("prompt:submit", {"session_id": "r3-switch", "marker": "not-ready"})
             await on_session_ready(c)
             after = c.hooks.list_handlers()
             if enabled is False:
