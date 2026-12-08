@@ -6,9 +6,10 @@ the session's working directory.
 
 Configuration keys
 ------------------
-enabled : bool, default True
-    On a fresh session, False preserves read configuration but creates no
-    recording handlers or dispatchers. Only YAML booleans are accepted.
+enabled : {"all", "none", "disk-only"} or bool, default "all"
+    Fresh-session recording mode. "none" creates no recording handlers or
+    dispatchers; "disk-only" captures locally without remote recording.
+    YAML true/false alias "all"/"none". Read configuration is preserved.
 destinations : dict, optional
     Fan-out destinations keyed by stable name. Each entry is a dict with:
       url     : str  — base URL of the CI server (app expands ${VAR} before mount).
@@ -319,11 +320,16 @@ async def mount(
     from .config_resolver import HookConfigResolver
     from .handlers.logging_handler import LoggingHandler
 
-    enabled = config.get("enabled", True)
-    if not isinstance(enabled, bool):
+    enabled = config.get("enabled", "all")
+    if isinstance(enabled, bool):
+        recording_mode = "all" if enabled else "none"
+    elif isinstance(enabled, str) and enabled in ("all", "none", "disk-only"):
+        recording_mode = enabled
+    else:
         raise ValueError(
-            "overrides.hook-context-intelligence.config.enabled must be a YAML boolean "
-            "(true or false, without quotes); omit it to use true."
+            "overrides.hook-context-intelligence.config.enabled must be exactly "
+            "'all', 'none', or 'disk-only', or a YAML boolean "
+            "(true or false, without quotes); omit it to use 'all'."
         )
 
     resolver = HookConfigResolver(config, coordinator)
@@ -375,7 +381,7 @@ async def mount(
     # The cleanup closure closes over unregister_fns by reference — any entries
     # appended by on_session_ready() will be torn down automatically.
     _hook_state: dict[str, Any] = {
-        "enabled": enabled,
+        "enabled": recording_mode != "none",
         "unregister_fns": unregister_fns,
         "logging_handler": logging_handler,
         "resolver": resolver,
@@ -383,7 +389,7 @@ async def mount(
     }
     coordinator.register_capability("context_intelligence._hook_state", _hook_state)
 
-    if not enabled:
+    if recording_mode == "none":
         log.info(
             "context-intelligence: recording disabled for this session; "
             "read configuration retained, no recording handlers or dispatchers."
@@ -392,6 +398,19 @@ async def mount(
 
     logging_handler = LoggingHandler(resolver)
     _hook_state["logging_handler"] = logging_handler
+
+    async def apply_recording_routes(destinations: dict[str, Any]) -> tuple[str, list[str]]:
+        # Capture the mount-time mode, not the mutable config or filter state.
+        # Both readiness and supported filter edits pass through this gate.
+        if recording_mode == "disk-only":
+            log.info(
+                "context-intelligence fan-out: disk-only recording; "
+                "no recording dispatchers or forwarding attempts."
+            )
+            return "", []
+        return await apply_active_dispatchers(coordinator, resolver, logging_handler, destinations)
+
+    _hook_state["apply_recording_routes"] = apply_recording_routes
 
     async def set_ingestion_filters(
         raw_destinations: dict[str, Any] | None = None,
@@ -408,8 +427,9 @@ async def mount(
 
         Steps: update the resolver's destinations (cache-invalidated) ->
         re-validate -> refresh shared hook state -> rebuild + drain-safe swap the
-        dispatchers via apply_active_dispatchers. Returns a report of the new
-        active destinations and their include/exclude.
+        dispatchers through the captured recording-mode gate. Returns a report
+        of the new active destinations and their include/exclude. Disk-only
+        retains the configuration update but reports no active remote routes.
 
         When ``verify_disk`` and ``settings_path`` are both given, the resulting
         live filter is cross-checked against the on-disk block. A mismatch is
@@ -431,9 +451,7 @@ async def mount(
         resolver.update_destinations(new_raw)
         new_dests = resolver.validate_destinations()
         _hook_state["destinations"] = new_dests
-        match_key, active = await apply_active_dispatchers(
-            coordinator, resolver, logging_handler, new_dests
-        )
+        match_key, active = await apply_recording_routes(new_dests)
 
         # Bundle-only propagation to FUTURE sub-sessions: update the session
         # config snapshot a spawned sub-session copies from its parent.
@@ -521,8 +539,6 @@ async def on_session_ready(coordinator: Any) -> None:
     Also selects active fan-out destinations based on session.working_dir
     and installs per-destination dispatchers into the LoggingHandler.
     """
-    from .config_resolver import Destination
-
     state = coordinator.get_capability("context_intelligence._hook_state")
     if state is None:
         log.warning("on_session_ready: hook state not found — mount() may not have run")
@@ -534,7 +550,6 @@ async def on_session_ready(coordinator: Any) -> None:
     resolver = state["resolver"]
     logging_handler = state["logging_handler"]
     unregister_fns = state["unregister_fns"]
-    destinations: dict[str, Destination] = state["destinations"]
 
     # --- §C.3 mandatory startup consistency check (always-fire, read-only) ---
     # Compare what the READERS will compute (canonicalized env var, defaulting
@@ -590,9 +605,8 @@ async def on_session_ready(coordinator: Any) -> None:
             )
 
     # --- Destination selection + dispatcher install (C2: working_dir ONLY) ---
-    # Factored into apply_active_dispatchers so the live-set-filters capability can
-    # re-run the exact same routing computation mid-session.
-    await apply_active_dispatchers(coordinator, resolver, logging_handler, destinations)
+    # Readiness and live filter edits share the captured mount-time mode gate.
+    await state["apply_recording_routes"](state["destinations"])
 
     # Step 1: canonical kernel events + all module contributions
     # _discover_events returns: set(ALL_EVENTS) + collect_contributions
