@@ -1,8 +1,8 @@
 // LoggingHandler — Complete Event Processing Flow
 // Context-Intelligence Bundle
 //
-// Shows both paths: local JSONL persistence (always-on) and
-// bounded best-effort HTTP dispatch to the Context Intelligence server.
+// Shows mode-gated local JSONL persistence and
+// bounded best-effort HTTP dispatch to the Context Intelligence server (all only).
 // Includes payload shapes for both the local record and the server POST.
 //
 // Render: dot -Tsvg logging-handler-flow.dot -o logging-handler-flow.svg
@@ -35,13 +35,26 @@ digraph LoggingHandlerFlow {
         node [shape=box, style="rounded,filled", penwidth=1.5];
 
         mount_start [
-            label="mount() called\n───────────────────\ncoordinator + config dict\n(env vars already expanded\nby Amplifier CLI)",
+            label="mount() called\n───────────────────\ncoordinator + config dict\n(env vars already expanded\nby Amplifier CLI)\nAuthorized reads preserved in every mode,\nincluding by saved destination name",
             fillcolor="#E3F2FD",
             color="#1565C0"
         ];
 
+        mount_mode [
+            label="hook config.enabled?\n(new session; single recording-mode setting)",
+            shape=diamond,
+            fillcolor="#FFF8E1",
+            color="#F57F17"
+        ];
+
+        mount_disabled [
+            label="none / false\n───────────────────\nNo recording handlers\nNo capture writes\nNo recording dispatchers or attempts",
+            fillcolor="#ECEFF1",
+            color="#546E7A"
+        ];
+
         mount_resolver [
-            label="ConfigResolver(config, coordinator)\n───────────────────\nLazy fallback chains for:\nproject_slug, base_path,\nworkspace, server_url, log_level",
+            label="ConfigResolver(config, coordinator)\n───────────────────\nLazy fallback chains for:\nproject_slug, base_path,\nworkspace, server_url, log_level\nIn disk-only: no recording dispatchers;\nset_ingestion_filters keeps active=[]\nand makes no forwarding attempts",
             fillcolor="#E8F5E9",
             color="#2E7D32"
         ];
@@ -64,7 +77,9 @@ digraph LoggingHandlerFlow {
             color="#546E7A"
         ];
 
-        mount_start -> mount_resolver;
+        mount_start -> mount_mode;
+        mount_mode -> mount_disabled [label="none / false"];
+        mount_mode -> mount_resolver [label="all / true / omitted\nor disk-only"];
         mount_resolver -> mount_discover;
         mount_discover -> mount_register;
         mount_register -> mount_done;
@@ -159,17 +174,17 @@ digraph LoggingHandlerFlow {
             color="#6A1B9A"
         ];
 
-        // ─── JSONL append — always happens ──────────────────────────
+        // ─── JSONL append — eligible events in all / disk-only ──────
         append_event [
             label="_append_event()\n───────────────────\nAppend to events.jsonl",
             fillcolor="#E8EAF6",
             color="#283593"
         ];
 
-        // ─── Decision: server configured? ───────────────────────────
+        // ─── Decision: all mode and remote route configured? ────────
         node [shape=diamond, style=filled, penwidth=2];
         check_server [
-            label="server_url\nconfigured?",
+            label="mode = all AND\nmatching remote route\nconfigured?\n(named or legacy)",
             fillcolor="#FFEBEE",
             color="#C62828",
             fontcolor="#C62828"
@@ -178,7 +193,7 @@ digraph LoggingHandlerFlow {
         // ─── Server dispatch ────────────────────────────────────────
         node [shape=box, style="rounded,filled", penwidth=2];
         dispatch [
-            label="_enqueue_dispatch()\n───────────────────\nput_nowait(event, sanitized data)\ninto bounded queue\nspawn shared worker if needed\nqueue full => disable dispatch\nlocal JSONL remains durable",
+            label="_enqueue_dispatch()\n───────────────────\nFan out to every matching destination\n(respecting include/exclude)\nput_nowait(event, sanitized data)\ninto bounded queue\nspawn shared worker if needed\nqueue full => disable dispatch\nlocal JSONL remains durable",
             fillcolor="#E0F7FA",
             color="#00838F"
         ];
@@ -295,7 +310,7 @@ digraph LoggingHandlerFlow {
                 <TR><TD ALIGN="LEFT">deterministic key supports server dedup</TD></TR>
                 <TR><TD ALIGN="LEFT">───────────────────────────</TD></TR>
                 <TR><TD ALIGN="LEFT">httpx.AsyncClient(connect=0.5s, write=10s, read=3s)</TD></TR>
-                <TR><TD ALIGN="LEFT">bounded queue: failure/full => disable dispatch</TD></TR>
+                <TR><TD ALIGN="LEFT">bounded queue: failure/full =&gt; disable dispatch</TD></TR>
             </TABLE>>,
             fillcolor="#E0F7FA",
             color="#00838F"
