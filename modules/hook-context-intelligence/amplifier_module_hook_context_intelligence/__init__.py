@@ -6,6 +6,9 @@ the session's working directory.
 
 Configuration keys
 ------------------
+enabled : bool, default True
+    On a fresh session, False preserves read configuration but creates no
+    recording handlers or dispatchers. Only YAML booleans are accepted.
 destinations : dict, optional
     Fan-out destinations keyed by stable name. Each entry is a dict with:
       url     : str  — base URL of the CI server (app expands ${VAR} before mount).
@@ -310,12 +313,18 @@ async def mount(
 ) -> Callable[[], Coroutine[Any, Any, None]]:
     """Mount the context-intelligence hook.
 
-    Always:
-    - Registers HookConfigResolver as ``context_intelligence.hook_config_resolver`` capability
-    - LoggingHandler  — writes events.jsonl + dispatches to CI server(s)
+    Registers the read resolver and validates retained destinations regardless
+    of the recording switch. Only enabled sessions set up a LoggingHandler.
     """
     from .config_resolver import HookConfigResolver
     from .handlers.logging_handler import LoggingHandler
+
+    enabled = config.get("enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError(
+            "overrides.hook-context-intelligence.config.enabled must be a YAML boolean "
+            "(true or false, without quotes); omit it to use true."
+        )
 
     resolver = HookConfigResolver(config, coordinator)
     log.setLevel(resolver.log_level)
@@ -340,18 +349,49 @@ async def mount(
             "overrides.hook-context-intelligence.config.destinations for multi-server fan-out."
         )
 
-    logging_handler = LoggingHandler(resolver)
+    logging_handler: LoggingHandler | None = None
+
+    async def cleanup() -> None:
+        if logging_handler is not None:
+            try:
+                await logging_handler.close()
+            except Exception:
+                log.debug("LoggingHandler.close() failed during cleanup")
+        for unreg in unregister_fns:
+            try:
+                unreg()
+            except Exception:
+                pass
+        try:
+            coordinator.register_capability("context_intelligence.hook_config_resolver", None)
+        except Exception:
+            pass
+        try:
+            coordinator.register_capability("context_intelligence._hook_state", None)
+        except Exception:
+            pass
 
     # Share mutable state with on_session_ready via a private capability.
     # The cleanup closure closes over unregister_fns by reference — any entries
     # appended by on_session_ready() will be torn down automatically.
-    _hook_state = {
+    _hook_state: dict[str, Any] = {
+        "enabled": enabled,
         "unregister_fns": unregister_fns,
         "logging_handler": logging_handler,
         "resolver": resolver,
         "destinations": all_destinations,
     }
     coordinator.register_capability("context_intelligence._hook_state", _hook_state)
+
+    if not enabled:
+        log.info(
+            "context-intelligence: recording disabled for this session; "
+            "read configuration retained, no recording handlers or dispatchers."
+        )
+        return cleanup
+
+    logging_handler = LoggingHandler(resolver)
+    _hook_state["logging_handler"] = logging_handler
 
     async def set_ingestion_filters(
         raw_destinations: dict[str, Any] | None = None,
@@ -467,25 +507,6 @@ async def mount(
         "context_intelligence.verify_ingestion_consistency", verify_ingestion_consistency
     )
 
-    async def cleanup() -> None:
-        try:
-            await logging_handler.close()
-        except Exception:
-            log.debug("LoggingHandler.close() failed during cleanup")
-        for unreg in unregister_fns:
-            try:
-                unreg()
-            except Exception:
-                pass
-        try:
-            coordinator.register_capability("context_intelligence.hook_config_resolver", None)
-        except Exception:
-            pass
-        try:
-            coordinator.register_capability("context_intelligence._hook_state", None)
-        except Exception:
-            pass
-
     return cleanup
 
 
@@ -505,6 +526,9 @@ async def on_session_ready(coordinator: Any) -> None:
     state = coordinator.get_capability("context_intelligence._hook_state")
     if state is None:
         log.warning("on_session_ready: hook state not found — mount() may not have run")
+        return
+
+    if not state.get("enabled", True):
         return
 
     resolver = state["resolver"]
