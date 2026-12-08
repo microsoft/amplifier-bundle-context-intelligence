@@ -399,6 +399,7 @@ async def test_r4_recording_modes(tmp_path, recording_setup_spy, legacy, overrid
     re-evaluation. The existing r3 test above remains an unchanged guard.
     """
     from copy import deepcopy
+    from inspect import isawaitable
     from secrets import token_hex
 
     from amplifier_core import AmplifierSession, HookResult
@@ -485,7 +486,9 @@ async def test_r4_recording_modes(tmp_path, recording_setup_spy, legacy, overrid
                     if name != "excluded":
                         # Both positive routes still match after an actual edit.
                         route["exclude"] = ["**/unrelated-r4-project/"]
-                report = await set_filters(raw_destinations=edited)
+                pending_report = set_filters(raw_destinations=edited)
+                assert isawaitable(pending_report)
+                report = await pending_report
                 reports.append(report)
                 assert report["destinations"] == {
                     name: {"include": route["include"], "exclude": route["exclude"]}
@@ -503,10 +506,11 @@ async def test_r4_recording_modes(tmp_path, recording_setup_spy, legacy, overrid
         if mode == "none":
             assert after == before, "none requires zero recording subscriptions"
         else:
-            from amplifier_core.events import ALL_EVENTS
+            from amplifier_core import events
 
-            for event in set(ALL_EVENTS) - {
-                e for e in ALL_EVENTS if e.startswith("llm:stream_") and e.endswith("delta")
+            all_events = getattr(events, "ALL_EVENTS")
+            for event in set(all_events) - {
+                e for e in all_events if e.startswith("llm:stream_") and e.endswith("delta")
             }:
                 assert after[event].count("LoggingHandler") == 1
         assert [row["marker"] for row in observed] == ["before-filter", "after-filter"]
