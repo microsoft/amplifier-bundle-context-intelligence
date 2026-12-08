@@ -427,18 +427,46 @@ The `config` dict passed to `mount()` uses the same keys as the `overrides.hook-
 
 | Key under `overrides.hook-context-intelligence.config` | Type | Default |
 |---|---|---|
-| `enabled` | YAML boolean | `true` |
+| `enabled` | exact string `all`, `none`, `disk-only`, or YAML boolean | `all` |
 
 ```yaml
 overrides:
   hook-context-intelligence:
     config:
-      enabled: false
+      enabled: disk-only
 ```
 
-**Recording contract (P2-INSTALLER-BUNDLE-OUTPUTS-1 r3).** On a fresh session with `enabled: false`, the hook registers no recording handlers and starts no recording dispatchers, even if a destination matches. It neither creates local capture files nor sends new events. A handler that stays registered but drops its input does not meet this contract. With `true` or no override, the usual handlers, event filters and destination rules apply.
+**Recording contract (P2-INSTALLER-BUNDLE-OUTPUTS-1 r4, retaining r3 boolean behavior).**
+This is one hook setting, not separate local and remote switches:
 
-The switch does not edit saved destinations, delete records, disable native Amplifier history, or remove authorized read access. Start a new session for a changed setting; it does not unsubscribe a running session or recall a pending send. Re-enabling records new events without backfilling events from a disabled session.
+| Value | Recording subscriptions | Eligible local originals + metadata | Remote recording |
+|---|---|---|---|
+| `all`, `true`, or omission | Ordinary handlers and event filters | Ordinary capture | Fan out to every matching destination, respecting include/exclude rules |
+| `none` or `false` | Zero recording handlers | No capture writes | No recording dispatchers or attempts |
+| `disk-only` | Ordinary handlers and event filters | Ordinary capture | No recording dispatchers or attempts, even when multiple destinations match |
+
+Use `enabled: all` or `enabled: none` in the same one-key override above to
+select the other modes. Strings must be exact lower-case literals. Unknown strings
+and all other non-boolean values (including `null`, numbers, and quoted `"false"`
+or `"true"`) are mount errors with an explicit `enabled` diagnostic **before
+recording or transport setup**; they must not silently enable recording.
+
+The setting covers named destinations and the legacy single-server scalar path.
+In `disk-only`, re-evaluating routes through `set_ingestion_filters` in the same
+session must not create dispatchers or attempt forwarding; the reported `active`
+list is `[]`. Supported filter edits can still update routing configuration;
+they do not override the recording mode. There must be no forwarding-attempt
+diagnostics when no forwarding was attempted. This is not a ban on unrelated
+authorized reads or their diagnostics.
+
+The switch does not edit saved named destinations, delete records, disable native
+Amplifier history, or remove authorized read access (including reads by saved
+destination name). A subscribed handler that merely drops its input does not meet
+`none`. Start a new session for a changed mode; it does not unsubscribe a running
+session or recall a pending send. Returning to `all` records new events without
+automatically backfilling events from `none` or local originals from `disk-only`.
+This bundle hook setting does not control the independent
+`context-intelligence-amplifier` integration.
 
 #### Server forwarding — `destinations`
 
@@ -469,7 +497,7 @@ overrides:
           include: ["**/work/"]           # only sessions under a "work" directory
 ```
 
-**Routing.** For each session the hook derives a match key from the session's working directory (the `session.working_dir` capability) and tests it against every destination. A destination is **active** for a session iff the working dir matches an `include` pattern **and** does not match an `exclude` pattern — **exclude wins, per destination**. The session's events are sent to **every** active destination (true fan-out): a session can match zero, one, or several. When the recording hook is enabled, it writes local JSONL regardless of how many destinations match.
+**Routing.** In `all` mode, the hook derives a match key from the session's working directory (the `session.working_dir` capability) and tests it against every destination. A destination is **active** for a session iff the working dir matches an `include` pattern **and** does not match an `exclude` pattern — **exclude wins, per destination**. The session's events are sent to **every** active destination (true fan-out): a session can match zero, one, or several. Both `all` and `disk-only` write eligible local JSONL regardless of how many destinations match; `disk-only` keeps every remote recording destination inactive.
 
 **Pattern semantics — `.gitignore` rules.** `include` / `exclude` patterns use `.gitignore` (gitwildmatch) semantics, matched against the session's working **directory**:
 
@@ -824,7 +852,7 @@ context-intelligence-upload --path <storage path> --server-url <url> --api-key <
 
 ## What gets stored
 
-### Local files (always)
+### Local files (eligible events in `all` or `disk-only`)
 
 ```
 <base_path>/<project_slug>/sessions/<session_id>/context-intelligence/
