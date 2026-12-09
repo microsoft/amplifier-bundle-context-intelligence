@@ -2,13 +2,13 @@
 
 An [Amplifier](https://github.com/microsoft/amplifier) bundle that captures session events as structured data for analysis and querying.
 
-The bundle writes every session event to a local JSONL log and — when one or more **destinations** are configured — fans those events out to one or more [Context Intelligence Server](https://github.com/microsoft/amplifier-context-intelligence) instances for graph storage and blob management. Each session is routed to every destination whose `.gitignore`-style include/exclude patterns match the session's working directory, so different projects can flow to different servers (or to none) while local capture always happens.
+By default, the recording hook writes eligible session events to a local JSONL log and sends them to every configured [Context Intelligence Server](https://github.com/microsoft/amplifier-context-intelligence) whose include/exclude rules match the session's working directory. To pause both kinds of recording without removing destinations, [disable the hook](#recording-hook-switch).
 
 ---
 
 ## What it does
 
-| Always active | When one or more `destinations` are configured |
+| When recording is enabled | With configured destinations (read access does not require recording) |
 |---------------|------------------------------------------------|
 | Writes `events.jsonl` + `metadata.json` per session, both tagged with `workspace` | Fans each session's events out to every destination whose include/exclude patterns match the session's working directory |
 | | Enables graph-powered Cypher queries via `graph_query` tool |
@@ -423,6 +423,51 @@ resolver.session_dir("abc-123")     # Path to a session's CI directory
 
 The `config` dict passed to `mount()` uses the same keys as the `overrides.hook-context-intelligence.config` block in `settings.yaml`. The hook is a **pure mount-config consumer**: it reads only this config dict (plus coordinator capabilities) and does **not** read environment variables or `settings.yaml` itself. Environment variables reach the config only because the shipped behavior YAML (and any `settings.yaml` override) reference them through `${VAR}` / `${VAR:default}` placeholders, which the Amplifier app-cli expands before `mount()` is called. There is **no** automatic `AMPLIFIER_CONTEXT_INTELLIGENCE_<KEY>` → config-key mapping — an env var with no corresponding `${VAR}` placeholder in the active config never reaches the hook. The **Env var** column below names the variable each shipped placeholder reads.
 
+#### Recording hook switch
+
+| Key under `overrides.hook-context-intelligence.config` | Type | Default |
+|---|---|---|
+| `enabled` | exact string `all`, `none`, `disk-only`, or YAML boolean | `all` |
+
+```yaml
+overrides:
+  hook-context-intelligence:
+    config:
+      enabled: disk-only
+```
+
+**Recording contract (P2-INSTALLER-BUNDLE-OUTPUTS-1 r4, retaining r3 boolean behavior).**
+This is one hook setting, not separate local and remote switches:
+
+| Value | Recording subscriptions | Eligible local originals + metadata | Remote recording |
+|---|---|---|---|
+| `all`, `true`, or omission | Ordinary handlers and event filters | Ordinary capture | Fan out to every matching destination, respecting include/exclude rules |
+| `none` or `false` | Zero recording handlers | No capture writes | No recording dispatchers or attempts |
+| `disk-only` | Ordinary handlers and event filters | Ordinary capture | No recording dispatchers or attempts, even when multiple destinations match |
+
+Use `enabled: all` or `enabled: none` in the same one-key override above to
+select the other modes. Strings must be exact lower-case literals. Unknown strings
+and all other non-boolean values (including `null`, numbers, and quoted `"false"`
+or `"true"`) are mount errors with an explicit `enabled` diagnostic **before
+recording or transport setup**; they must not silently enable recording.
+
+The setting covers named destinations and the legacy single-server scalar path.
+In `disk-only`, re-evaluating routes through `set_ingestion_filters` in the same
+session must not create dispatchers or attempt forwarding; the reported `active`
+list is `[]`. Supported filter edits can still update routing configuration;
+they do not override the recording mode. There must be no forwarding-attempt
+diagnostics when no forwarding was attempted. This is not a ban on unrelated
+authorized reads or their diagnostics.
+
+The switch does not edit saved named destinations, delete records, disable native
+Amplifier history, or remove authorized read access (including reads by saved
+destination name). A subscribed handler that merely drops its input does not meet
+`none`. Start a new session for a changed mode; it does not unsubscribe a running
+session or recall a pending send. Returning to `all` records new events without
+automatically backfilling events from `none` or local originals from `disk-only`.
+This bundle hook setting does not control the independent
+`context-intelligence-amplifier` integration.
+
 #### Server forwarding — `destinations`
 
 `destinations` is a dict keyed by destination name, under `overrides.hook-context-intelligence.config`. Each value is a dict with these keys:
@@ -452,7 +497,7 @@ overrides:
           include: ["**/work/"]           # only sessions under a "work" directory
 ```
 
-**Routing.** For each session the hook derives a match key from the session's working directory (the `session.working_dir` capability) and tests it against every destination. A destination is **active** for a session iff the working dir matches an `include` pattern **and** does not match an `exclude` pattern — **exclude wins, per destination**. The session's events are sent to **every** active destination (true fan-out): a session can match zero, one, or several. **Local JSONL is always written**, regardless of how many destinations match.
+**Routing.** In `all` mode, the hook derives a match key from the session's working directory (the `session.working_dir` capability) and tests it against every destination. A destination is **active** for a session iff the working dir matches an `include` pattern **and** does not match an `exclude` pattern — **exclude wins, per destination**. The session's events are sent to **every** active destination (true fan-out): a session can match zero, one, or several. Both `all` and `disk-only` write eligible local JSONL regardless of how many destinations match; `disk-only` keeps every remote recording destination inactive.
 
 **Pattern semantics — `.gitignore` rules.** `include` / `exclude` patterns use `.gitignore` (gitwildmatch) semantics, matched against the session's working **directory**:
 
@@ -807,7 +852,7 @@ context-intelligence-upload --path <storage path> --server-url <url> --api-key <
 
 ## What gets stored
 
-### Local files (always)
+### Local files (eligible events in `all` or `disk-only`)
 
 ```
 <base_path>/<project_slug>/sessions/<session_id>/context-intelligence/

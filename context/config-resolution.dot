@@ -9,8 +9,9 @@
 //                        `destinations`) and returns provenance
 //                        {name, url, origin}.
 //
-// Each value is resolved on first access and cached. Empty strings are treated
+// Resolver values are resolved on first access and cached. Empty strings are treated
 // as absent and fall through to the next source (or-chain falsy semantics).
+// The separate enabled mount gate controls recording, not read resolution.
 //
 // Render: dot -Tpng config-resolution.dot -o config-resolution.png
 
@@ -30,7 +31,7 @@ digraph ConfigResolution {
         style=dashed;
         color="#999999";
 
-        hook_config [label="hook config\n(behavior YAML)"];
+        hook_config [label="hook config\n(overrides.hook-context-intelligence.config)"];
         tool_config [label="tool config\n(overrides.tool-context-intelligence-query.config)"];
         coord_config [label="coordinator.config\n(set by app at session creation)"];
         session_cap [label="session.working_dir\ncapability\n(set by foundation bundle.py)"];
@@ -96,7 +97,7 @@ digraph ConfigResolution {
 
         dst_map [label="destinations:\n{ name → Destination(url, api_key,\n include, exclude,\n auth_mode, auth_resource) }\nnamed map, declaration order\nauth_mode: 'static' (default) | 'entra'\nauth_resource: api://<id>  (entra only)\n  ${VAR}-substitutable; required for entra"];
         dst_legacy [label="legacy scalars\ncontext_intelligence_server_url / _api_key\n→ synthesize {\"default\": …}\nONLY when no destinations block\n(both fields required)", shape=note, fillcolor="#fff3cd"];
-        dst_fanout [label="fan-out: send to EVERY destination where\ninclude matches AND exclude does not\n(exclude wins; zero / one / several)\nlocal JSONL always written"];
+        dst_fanout [label="all / true / omitted:\nsend to EVERY matching destination\ninclude matches AND exclude does not\n(exclude wins; zero / one / several)\ndisk-only: no recording dispatchers or attempts,\neven after set_ingestion_filters (active=[])\nall / disk-only: eligible local JSONL + metadata"];
         dst_first [label="first destination\n= next(iter(destinations.values()), None)"];
 
         dst_legacy -> dst_map [label="synthesize", style=dashed];
@@ -113,6 +114,7 @@ digraph ConfigResolution {
 
         log_level [label="log_level\ndefault: INFO"];
         exclude [label="exclude_events\ndefault: frozenset()"];
+        recording_mode [label="enabled: single recording-mode mount gate\nall / true / omitted or disk-only:\nordinary recording handlers + event filters\nnone / false: zero recording handlers,\nno capture writes, dispatchers or attempts", fillcolor="#fff3cd"];
     }
 
     // --- Derived paths (hook) ---
@@ -135,7 +137,7 @@ digraph ConfigResolution {
         fillcolor="#e0f2f1";
         color="#009688";
 
-        cq_pool [label="connectable pool =\ntool sources UNION hook destinations\n(merged by name;\nSOURCE WINS on name collision)", shape=component, fillcolor="#b2dfdb"];
+        cq_pool [label="connectable pool =\ntool sources UNION hook destinations\n(merged by name;\nSOURCE WINS on name collision)\nAuthorized reads preserved in every mode,\nincluding by saved destination name", shape=component, fillcolor="#b2dfdb"];
         cq_explicit [label="source=<name> given?"];
         cq_found [label="found in pool\n-> resolved\n(origin: source | destination)"];
         cq_unknown [label="not in pool -> fail loud\nunknown_source\n(lists the WHOLE\nconnectable set)", shape=note, fillcolor="#ffcdd2"];
@@ -177,6 +179,8 @@ digraph ConfigResolution {
     hook_resolver -> log_level [lhead=cluster_simple];
 
     hook_config -> hook_resolver [label="config dict"];
+    hook_config -> recording_mode [label="recording only"];
+    recording_mode -> dst_fanout [style=dashed, label="gates recording,\nnot saved destinations"];
     coord_config -> hook_resolver [label="coordinator"];
     session_cap -> ps_working_dir [label="working_dir", style=dashed];
 

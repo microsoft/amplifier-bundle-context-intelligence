@@ -59,6 +59,32 @@ class TestOnSessionReadyRegistration:
             "mount() must not register LoggingHandler events — that belongs in on_session_ready()"
         )
 
+    async def test_disabled_never_builds_a_dispatcher_or_subscribes(self, tmp_path) -> None:
+        """Observe the entire lifecycle, not just the registry after ready."""
+        from unittest.mock import patch
+
+        from amplifier_module_hook_context_intelligence import mount, on_session_ready
+        from amplifier_module_hook_context_intelligence.handlers import logging_handler
+
+        coordinator = _make_coordinator(working_dir=str(tmp_path))
+        route = {"url": "http://127.0.0.1:1", "api_key": "fixture", "include": ["**"]}
+        cfg = {"enabled": False, "destinations": {"matching": route}, "base_path": str(tmp_path)}
+        with patch.object(
+            logging_handler, "_DestinationDispatcher", wraps=logging_handler._DestinationDispatcher
+        ) as construct:
+            cleanup = await mount(coordinator, cfg)
+            try:
+                await on_session_ready(coordinator)
+                # A filter edit on this session must not start a dormant recording pipeline.
+                set_filters = coordinator.get_capability(
+                    "context_intelligence.set_ingestion_filters"
+                )
+                assert set_filters is None
+            finally:
+                await cleanup()
+            construct.assert_not_called()
+            coordinator.hooks.register.assert_not_called()
+
     async def test_all_events_registered_after_on_session_ready(self) -> None:
         """on_session_ready() registers LoggingHandler for ALL_EVENTS at minimum."""
         coordinator = _make_coordinator()
