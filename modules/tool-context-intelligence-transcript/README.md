@@ -85,6 +85,12 @@ ID and cursor fields plus:
 also discloses that trusted configured path. Limits are 200 messages and 200,000
 content characters per tool call, with optional `tail: true` for bounded reverse
 tail retrieval (cannot be combined with `after_event_line` or `after_event_lines`).
+When a reverse `tail` read omits earlier lines before the returned window, the page
+sets `earlier_omitted: true` and renders a `[TAIL | ...]` footer instead of
+`[END OF TRANSCRIPT ...]`. If the reverse scan hits the physical-line or issue cap
+before reaching line 1, the page also sets `scan_limit_reached: true` and
+`status: "partial"` (adding a `tail_scan_limit_reached` issue when issue-list
+capacity remains).
 Messages are not split or silently truncated.
 An individual message exceeding the requested budget returns `message_too_large`.
 Malformed or oversized event lines produce explicit `partial` pages with issues;
