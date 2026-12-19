@@ -1557,10 +1557,39 @@ def test_tail_exhausted_scan_budget_reports_partial_instead_of_complete_empty(
     assert page.messages == ()
     assert page.status == "partial"
     assert page.earlier_omitted is True
+    assert page.scan_limit_reached is True
+    assert page.as_dict()["scan_limit_reached"] is True
     assert any(issue.code == "tail_scan_limit_reached" for issue in page.issues)
     rendered = render_native_transcript(page)
     assert "[TAIL |" in rendered
+    assert "SCAN LIMIT REACHED" in rendered
     assert "CAPTURE ISSUES PRESENT" in rendered
+
+
+def test_tail_scan_limit_never_exceeds_max_issues_per_page(tmp_path, monkeypatch):
+    monkeypatch.setattr(native, "_MAX_ISSUES_PER_PAGE", 2)
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    (capture / "metadata.json").write_text(
+        json.dumps(
+            {
+                "format": "context-intelligence",
+                "version": "1.0.0",
+                "session_id": "sess-issue-cap",
+                "workspace": "/w",
+            }
+        )
+    )
+    (capture / "events.jsonl").write_bytes(b"{BAD\n{BAD\n{BAD\n")
+    page = read_native_transcript(
+        CaptureLocator.from_session_dir(capture), TranscriptRequest(tail=True, max_messages=5)
+    )
+    assert len(page.issues) == 2
+    assert page.status == "partial"
+    assert page.earlier_omitted is True
+    assert page.scan_limit_reached is True
+    assert page.as_dict()["scan_limit_reached"] is True
+    assert "SCAN LIMIT REACHED" in render_native_transcript(page)
 
 
 @requires_secure_open

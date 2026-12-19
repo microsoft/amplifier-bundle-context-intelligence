@@ -238,6 +238,7 @@ class TranscriptPage:
     omitted_messages: int = 0
     omitted_blocks: int = 0
     earlier_omitted: bool = False
+    scan_limit_reached: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         """Return a JSON-shaped transcript page."""
@@ -255,6 +256,8 @@ class TranscriptPage:
         }
         if self.earlier_omitted:
             result["earlier_omitted"] = True
+        if self.scan_limit_reached:
+            result["scan_limit_reached"] = True
         if self.source_format == "amplifier-transcript":
             result["projection"] = {
                 "omitted_messages": self.omitted_messages,
@@ -845,7 +848,7 @@ def _read_transcript_tail(
         replace(msg, sequence=index) for index, msg in enumerate(reversed(reversed_messages), 1)
     )
     ordered_issues_list = list(metadata_issues) + list(reversed(reversed_issues))
-    if scan_limit_reached:
+    if scan_limit_reached and len(ordered_issues_list) < _MAX_ISSUES_PER_PAGE:
         boundary_line = earliest_consumed_line or total_lines or None
         ordered_issues_list.insert(
             len(metadata_issues),
@@ -857,7 +860,7 @@ def _read_transcript_tail(
             ),
         )
     ordered_issues = tuple(ordered_issues_list)
-    status: TranscriptStatus = "partial" if ordered_issues else "complete"
+    status: TranscriptStatus = "partial" if (ordered_issues or scan_limit_reached) else "complete"
     return TranscriptPage(
         status=status,
         session_id=metadata["session_id"],
@@ -873,6 +876,7 @@ def _read_transcript_tail(
         omitted_messages=omitted_messages,
         omitted_blocks=omitted_blocks,
         earlier_omitted=earlier_omitted,
+        scan_limit_reached=scan_limit_reached,
     )
 
 
@@ -943,7 +947,12 @@ def render_native_transcript(page: TranscriptPage, *, timestamp_every_seconds: i
             if first_line is not None
             else "earlier content not shown"
         )
-        suffix = " | CAPTURE ISSUES PRESENT" if page.issues else ""
+        suffix_parts: list[str] = []
+        if page.scan_limit_reached:
+            suffix_parts.append("SCAN LIMIT REACHED")
+        if page.issues:
+            suffix_parts.append("CAPTURE ISSUES PRESENT")
+        suffix = (" | " + " | ".join(suffix_parts)) if suffix_parts else ""
         lines.append(f"[TAIL | {prefix} | {len(page.messages)} messages shown{suffix}]")
     elif page.issues:
         lines.append("[END OF TRANSCRIPT WITH CAPTURE ISSUES]")
