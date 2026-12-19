@@ -93,9 +93,10 @@ This is a bounded text projection, not the CLI's display policy or a new persist
 schema. It neither reconstructs provider continuation state nor certifies a full
 structured message.
 
-Every transcript page independently caps retained typed text blocks at **1,000**
-and consumed physical lines at **1,000**, alongside the existing message and
-content-character budgets. Empty text blocks count toward the block limit, not
+Every transcript page independently caps retained typed text blocks at **1,000**,
+diagnostic issues at **1,000**, and consumed physical lines at **100,000**,
+alongside the existing message and content-character budgets (200 messages /
+200,000 characters, with optional `tail: true` for bounded reverse tail reads). Empty text blocks count toward the block limit, not
 the character budget; strings retain their existing accounting. A whole message
 over the block limit fails with `message_too_many_parts`; otherwise it is deferred
 whole if only the remaining page budget is insufficient. The shared line limit
