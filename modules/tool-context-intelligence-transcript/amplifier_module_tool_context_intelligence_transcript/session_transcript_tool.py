@@ -350,7 +350,7 @@ class SessionTranscriptTool:
                     max_messages=max_messages,
                     max_content_chars=per_session_chars,
                     timestamp_every_seconds=timestamp_every_seconds,
-                    tail=tail,
+                    **({"tail": True} if tail else {}),
                 )
                 pages.append(
                     read_configured_capture(capture, request)

@@ -237,10 +237,11 @@ class TranscriptPage:
     source_format: CaptureFormat = "context-intelligence"
     omitted_messages: int = 0
     omitted_blocks: int = 0
+    earlier_omitted: bool = False
 
     def as_dict(self) -> dict[str, Any]:
         """Return a JSON-shaped transcript page."""
-        result = {
+        result: dict[str, Any] = {
             "status": self.status,
             "session_id": self.session_id,
             "workspace": self.workspace,
@@ -252,6 +253,8 @@ class TranscriptPage:
             "has_more": self.has_more,
             "content_chars": self.content_chars,
         }
+        if self.earlier_omitted:
+            result["earlier_omitted"] = True
         if self.source_format == "amplifier-transcript":
             result["projection"] = {
                 "omitted_messages": self.omitted_messages,
@@ -339,19 +342,24 @@ def _validate_request(request: TranscriptRequest) -> None:
         )
 
 
-def _count_stream_lines(event_file: BinaryIO) -> int:
-    """Count physical lines in a seekable binary stream without loading it."""
+def _count_stream_lines(event_file: BinaryIO) -> tuple[int, int]:
+    """Count physical lines in a seekable binary stream and return (total_lines, end_offset).
+
+    Recording the exact byte offset where counting finished guarantees that the
+    subsequent reverse scan operates on the exact same byte prefix even if a
+    live capture writer appends new lines concurrently.
+    """
     event_file.seek(0)
     total = 0
-    saw_data = False
+    end_offset = 0
     ends_with_newline = True
     while chunk := event_file.read(_LINE_COUNT_CHUNK_BYTES):
-        saw_data = True
+        end_offset += len(chunk)
         total += chunk.count(b"\n")
         ends_with_newline = chunk.endswith(b"\n")
-    if saw_data and not ends_with_newline:
+    if end_offset > 0 and not ends_with_newline:
         total += 1
-    return total
+    return total, end_offset
 
 
 def _decode_bounded_line(raw: bytes, *, had_newline: bool, oversized: bool) -> str | None:
@@ -365,15 +373,12 @@ def _decode_bounded_line(raw: bytes, *, had_newline: bool, oversized: bool) -> s
 
 
 def _iter_bounded_reverse_stream_lines(
-    event_file: BinaryIO, total_lines: int
+    event_file: BinaryIO, total_lines: int, *, end_offset: int
 ) -> Iterator[tuple[int, str | None]]:
-    """Yield (line_number, text_or_None) from EOF backwards with bounded memory."""
-    if total_lines <= 0:
+    """Yield (line_number, text_or_None) backwards from end_offset with bounded memory."""
+    if total_lines <= 0 or end_offset <= 0:
         return
-    event_file.seek(0, os.SEEK_END)
-    pos = event_file.tell()
-    if pos == 0:
-        return
+    pos = end_offset
     line_number = total_lines
     buf = b""
     oversized = False
@@ -385,6 +390,10 @@ def _iter_bounded_reverse_stream_lines(
         pos -= read_size
         event_file.seek(pos)
         chunk = event_file.read(read_size)
+        if len(chunk) != read_size:
+            raise NativeTranscriptError(
+                "read_error", "capture file was truncated during reverse tail read"
+            )
         parts = chunk.split(b"\n")
         if len(parts) == 1:
             if not oversized:
@@ -762,23 +771,30 @@ def _read_transcript_tail(
     event_file: BinaryIO,
     source_format: CaptureFormat = "context-intelligence",
 ) -> TranscriptPage:
-    """Read the most recent messages from EOF backwards within page bounds."""
+    """Read the most recent messages backwards from a single consistent byte snapshot."""
     persisted = source_format == "amplifier-transcript"
     metadata_issues: list[TranscriptIssue] = []
     if persisted and "workspace" in metadata and not isinstance(metadata["workspace"], str):
         metadata_issues.append(
             TranscriptIssue("invalid_metadata_workspace", None, "workspace must be a string")
         )
-    total_lines = _count_stream_lines(event_file)
+    total_lines, end_offset = _count_stream_lines(event_file)
     reversed_messages: list[TranscriptMessage] = []
     reversed_issues: list[TranscriptIssue] = []
     omitted_messages = omitted_blocks = 0
     content_chars = 0
     retained_text_parts = 0
     consumed_lines = 0
+    earliest_consumed_line: int | None = None
+    earlier_omitted = False
+    scan_limit_reached = False
 
-    for line_number, raw_line in _iter_bounded_reverse_stream_lines(event_file, total_lines):
+    for line_number, raw_line in _iter_bounded_reverse_stream_lines(
+        event_file, total_lines, end_offset=end_offset
+    ):
         if consumed_lines >= _MAX_PHYSICAL_LINES_PER_PAGE:
+            earlier_omitted = True
+            scan_limit_reached = True
             break
         message_or_issue, line_issues, line_omitted_messages, line_omitted_blocks = (
             _parse_transcript_line(line_number, raw_line, persisted=persisted)
@@ -788,6 +804,8 @@ def _read_transcript_tail(
             and len(metadata_issues) + len(reversed_issues) + len(line_issues)
             > _MAX_ISSUES_PER_PAGE
         ):
+            earlier_omitted = True
+            scan_limit_reached = True
             break
         if message_or_issue is not None:
             message_parts = (
@@ -812,6 +830,7 @@ def _read_transcript_tail(
                 or next_size > request.max_content_chars
                 or next_parts > _MAX_RETAINED_TEXT_PARTS_PER_PAGE
             ):
+                earlier_omitted = True
                 break
             reversed_messages.append(message_or_issue)
             content_chars = next_size
@@ -820,11 +839,24 @@ def _read_transcript_tail(
         omitted_messages += line_omitted_messages
         omitted_blocks += line_omitted_blocks
         consumed_lines += 1
+        earliest_consumed_line = line_number
 
     ordered_messages = tuple(
         replace(msg, sequence=index) for index, msg in enumerate(reversed(reversed_messages), 1)
     )
-    ordered_issues = tuple(metadata_issues) + tuple(reversed(reversed_issues))
+    ordered_issues_list = list(metadata_issues) + list(reversed(reversed_issues))
+    if scan_limit_reached:
+        boundary_line = earliest_consumed_line or total_lines or None
+        ordered_issues_list.insert(
+            len(metadata_issues),
+            TranscriptIssue(
+                "tail_scan_limit_reached",
+                boundary_line,
+                f"reverse tail scan stopped at event line {boundary_line} after reaching the "
+                "page scan/issue limit; earlier messages may exist",
+            ),
+        )
+    ordered_issues = tuple(ordered_issues_list)
     status: TranscriptStatus = "partial" if ordered_issues else "complete"
     return TranscriptPage(
         status=status,
@@ -840,6 +872,7 @@ def _read_transcript_tail(
         source_format=source_format,
         omitted_messages=omitted_messages,
         omitted_blocks=omitted_blocks,
+        earlier_omitted=earlier_omitted,
     )
 
 
@@ -898,6 +931,20 @@ def render_native_transcript(page: TranscriptPage, *, timestamp_every_seconds: i
         lines.append(
             f"[MORE MESSAGES AVAILABLE | resume with after-event-line={page.next_after_event_line}]"
         )
+    elif page.earlier_omitted:
+        unit = "physical-line" if page.source_format == "amplifier-transcript" else "event-line"
+        first_line = (
+            page.messages[0].event_line
+            if page.messages
+            else (page.issues[0].event_line if page.issues else None)
+        )
+        prefix = (
+            f"earlier content before {unit} {first_line} not shown"
+            if first_line is not None
+            else "earlier content not shown"
+        )
+        suffix = " | CAPTURE ISSUES PRESENT" if page.issues else ""
+        lines.append(f"[TAIL | {prefix} | {len(page.messages)} messages shown{suffix}]")
     elif page.issues:
         lines.append("[END OF TRANSCRIPT WITH CAPTURE ISSUES]")
     else:

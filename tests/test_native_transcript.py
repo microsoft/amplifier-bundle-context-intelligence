@@ -1441,6 +1441,8 @@ def test_tail_read_returns_last_messages_across_small_reverse_chunks(
     page = read(TranscriptRequest(tail=True, max_messages=2))
     assert page.status == "complete"
     assert not page.has_more
+    assert page.earlier_omitted is True
+    assert page.as_dict()["earlier_omitted"] is True
     assert page.next_after_event_line is None
     assert page.through_event_line == len(rows)
     assert [(m.sequence, m.content) for m in page.messages] == [
@@ -1449,6 +1451,140 @@ def test_tail_read_returns_last_messages_across_small_reverse_chunks(
     ]
     expected_lines = [5, 6] if mode == "persisted" else [9, 11]
     assert [m.event_line for m in page.messages] == expected_lines
+    rendered = render_native_transcript(page)
+    assert "[TAIL | earlier content before" in rendered
+    assert "[END OF TRANSCRIPT" not in rendered
+
+
+def test_tail_growing_capture_and_truncation_preserve_exact_snapshot(tmp_path, monkeypatch):
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    (capture / "metadata.json").write_text(
+        json.dumps(
+            {
+                "format": "context-intelligence",
+                "version": "1.0.0",
+                "session_id": "sess-grow",
+                "workspace": "/w",
+            }
+        )
+    )
+    events = capture / "events.jsonl"
+    initial_lines = [
+        json.dumps(
+            {
+                "event": "prompt:submit",
+                "timestamp": f"2026-09-15T10:00:0{i}Z",
+                "data": {"prompt": f"msg-{i}"},
+            }
+        )
+        for i in range(1, 5)
+    ]
+    events.write_text("\n".join(initial_lines) + "\n")
+
+    # Simulate a concurrent writer appending lines right after _count_stream_lines finishes.
+    real_count = native._count_stream_lines
+
+    def count_then_append(stream):
+        result = real_count(stream)
+        with events.open("a", encoding="utf-8") as writer:
+            writer.write(
+                json.dumps(
+                    {
+                        "event": "prompt:complete",
+                        "timestamp": "2026-09-15T10:00:09Z",
+                        "data": {"response": "appended-concurrently"},
+                    }
+                )
+                + "\n"
+            )
+        return result
+
+    monkeypatch.setattr(native, "_count_stream_lines", count_then_append)
+    page = read_native_transcript(
+        CaptureLocator.from_session_dir(capture), TranscriptRequest(tail=True, max_messages=2)
+    )
+    assert page.through_event_line == 4
+    assert [(m.event_line, m.content) for m in page.messages] == [(3, "msg-3"), (4, "msg-4")]
+
+    # Simulate file truncation between count and reverse scan -> explicit read_error.
+    def count_then_truncate(stream):
+        result = real_count(stream)
+        events.write_bytes(b"")
+        return result
+
+    monkeypatch.setattr(native, "_count_stream_lines", count_then_truncate)
+    with pytest.raises(NativeTranscriptError) as err:
+        read_native_transcript(
+            CaptureLocator.from_session_dir(capture), TranscriptRequest(tail=True, max_messages=2)
+        )
+    assert err.value.code == "read_error"
+
+
+def test_tail_exhausted_scan_budget_reports_partial_instead_of_complete_empty(
+    tmp_path, monkeypatch
+):
+    monkeypatch.setattr(native, "_MAX_PHYSICAL_LINES_PER_PAGE", 5)
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    (capture / "metadata.json").write_text(
+        json.dumps(
+            {
+                "format": "context-intelligence",
+                "version": "1.0.0",
+                "session_id": "sess-sparse",
+                "workspace": "/w",
+            }
+        )
+    )
+    lines = [
+        json.dumps(
+            {
+                "event": "prompt:submit",
+                "timestamp": "2026-09-15T10:00:00Z",
+                "data": {"prompt": "early"},
+            }
+        ),
+        *[
+            json.dumps({"event": "tool:post", "timestamp": "2026-09-15T10:00:01Z", "data": {}})
+            for _ in range(10)
+        ],
+    ]
+    (capture / "events.jsonl").write_text("\n".join(lines) + "\n")
+    page = read_native_transcript(
+        CaptureLocator.from_session_dir(capture), TranscriptRequest(tail=True, max_messages=5)
+    )
+    assert page.messages == ()
+    assert page.status == "partial"
+    assert page.earlier_omitted is True
+    assert any(issue.code == "tail_scan_limit_reached" for issue in page.issues)
+    rendered = render_native_transcript(page)
+    assert "[TAIL |" in rendered
+    assert "CAPTURE ISSUES PRESENT" in rendered
+
+
+@requires_secure_open
+def test_forward_multi_issue_persisted_line_defers_atomically_at_issue_cap(tmp_path, monkeypatch):
+    monkeypatch.setattr(native, "_MAX_ISSUES_PER_PAGE", 2)
+    data = (
+        b'{"role":"PRIVATE","content":"x"}\n'
+        b'{"role":"user","timestamp":123,"metadata":"bad","content":"kept"}\n'
+    )
+    read = _physical_line_reader(tmp_path, data, "persisted")
+    first = read(TranscriptRequest(max_messages=5))
+    # Line 1 uses 1 issue slot; line 2 produces 2 distinct issues (timestamp + metadata),
+    # which would exceed the 2-issue cap, so line 2 must be deferred atomically.
+    assert first.messages == ()
+    assert [(i.code, i.event_line) for i in first.issues] == [("unsupported_message_role", 1)]
+    assert first.has_more and first.next_after_event_line == 1
+
+    second = read(TranscriptRequest(after_event_line=1, max_messages=5))
+    assert [(m.event_line, m.content) for m in second.messages] == [(2, "kept")]
+    assert sorted(i.code for i in second.issues) == [
+        "invalid_context_flags",
+        "invalid_message_timestamp",
+    ]
+    assert not second.has_more
 
 
 def test_tail_rejects_after_event_line_and_handles_oversized_line(tmp_path):
