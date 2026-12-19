@@ -67,38 +67,37 @@ is waived by a successful wrapper exit.
 
 ## Testing & what "done" looks like
 
-Run these before calling anything done:
+**Qualify what can break, not the file name.** Combine applicable checks for
+mixed changes. One run can cover multiple risks. Reuse matching CI results
+and evidence for unchanged paths. Required CI still applies.
 
-```bash
-uv run pytest          # in modules/tool-context-intelligence-query   (module suite)
-uv run pytest          # in the repo root                             (tests/, top-level suite)
-uv run ruff check . && uv run ruff format --check . && uv run pyright
-scripts/validate-full.sh   # then inspect env_check, build_check, quality_classification, and final_report
-```
+- **Contributor docs, wording or formatting only:** check accuracy, links and
+  `git diff --check`. Instructions that change runtime decisions are behavior.
+- **Code:** run focused regression tests (`uv run pytest <affected tests>`)
+  and applicable `uv run ruff check`, `uv run ruff format --check` and
+  `uv run pyright` checks. Expand to affected module and root suites for
+  shared contracts or broad impact, not an unrelated module by default.
+- **Local tool, CLI, hook or config:** exercise the changed interface with
+  real local inputs, including a relevant failure. For example, prove transcript
+  pagination and tail through the mounted tool and CLI on real files, including
+  invalid cursors. No server, DTU or agent evaluation for local I/O alone.
+- **Bundle structure, loading, dependencies or packaging:** run
+  `scripts/validate-full.sh` and inspect the results as described above.
+  Verify changed installation or wiring through the actual installed path.
+- **Server, network or auth contract:** use a Digital Twin Universe (DTU)
+  or equivalent live environment. Record the target, sanitized request and
+  response, and a relevant real failure. For changed queries or navigation
+  steps, verify results against ground truth as described below.
+- **Agent decisions, delegation, skill guidance or mode gating:** run the
+  affected scenarios in a DTU with the evaluation harness and capture the
+  scores. This includes tool changes that alter how agents choose or sequence
+  actions, not every tool implementation or schema edit.
 
-**Green unit tests are the FLOOR, not proof of done.** This bundle wires **skills, modes,
-networking, tools, and auth** — capabilities whose real behaviour lives at **seams** (see
-*Seam Awareness* below), where a passing mock can hide a real break. Real, recent proof: two
-read-path bugs (a blob-envelope parse and a `ci-blob://` bare-key normalization) passed *every*
-unit test and were caught only against a **live server**.
+In the PR, briefly state the risk, evidence and any unverified behavior.
+Reviewers should block on material regressions or missing evidence for an
+affected path, not unrelated checks or speculative improvements.
 
-So **"done" for any change that touches a seam is not "units are green" — it is real,
-captured end-to-end evidence that the bundle works in production order.** A seam is any edit at
-the edges: skill / mode / tool / hook / config wiring, the client↔server boundary, networking,
-or auth. For those changes, done **requires**:
-
-- **A real end-to-end run — Digital Twin Universe (DTU) or an equivalent live run** — exercising
-  the ACTUAL code path a user hits: real server, real network, real auth. Not an inbound mock of
-  the boundary (which is *banned as a gate* until reconciled to real behaviour — see *Seam Awareness*).
-- **Captured evidence:** the real request/response, the identity/provenance of what actually
-  answered, and the **fail-loud** behaviour on a real failure (down / 5xx / timeout / bad auth).
-- If you crossed a seam without real evidence, it is **NOT done** — reconcile the mock to the real
-  thing first.
-
-**Agent, skill, and mode edits ALWAYS require a DTU run + the evaluation harness — never ship them
-on unit tests alone.** An agent's delegation, a skill's guidance, a mode's gating, and the
-tool/networking/auth wiring behind them only prove out when *loaded and exercised in a real
-environment*. This repo ships the harnesses for exactly that — use them, don't reinvent them:
+### DTU and evaluation resources
 
 - **DTU profiles** — `.amplifier/digital-twin-universe/profiles/` (e.g. `context-intelligence-bundle-smoke-test.yaml`,
   `context-intelligence-redesigned-mode-validation.yaml`, `context-intelligence-contributes-migration-validation.yaml`,
@@ -115,11 +114,6 @@ environment*. This repo ships the harnesses for exactly that — use them, don't
   `context-intelligence-evaluation-methodology` skills. Design/run the evaluation scenarios that
   score the behaviour, and capture the results as the evidence of working order.
 
-Match the gate to the change: pure-internal logic → units + `validate-full.sh`; **a seam crossing —
-including ANY agent / skill / mode / tool / networking / auth edit → units + `validate-full.sh` + a
-real DTU run + the evaluation harness, with captured evidence.** Skipping the live run on a seam
-change is how a green build ships a broken bundle.
-
 ## Authoring data-query & navigation skills — evidence-based, against a live graph
 
 The data-query and navigation skills (`context-intelligence-graph-query`, `-derived-metrics`,
@@ -131,7 +125,7 @@ return a confident wrong number. None of that is visible without running it agai
 
 So authoring these skills is **evidence-based, live-first — never from memory or the schema doc**:
 
-- **Validate every query/step against a LIVE graph (or real files) as you author it**, not only
+- **Validate each new or changed query/step against a LIVE graph (or real files) as you author it**, not only
   at the "done" gate. Run it against a real server's `/cypher` (a DTU-backed server for isolation)
   — or, for file-navigation skills, against real session `events.jsonl` — on real data.
 - **Cross-check the result against ground truth**, not just "it ran": a second independent
