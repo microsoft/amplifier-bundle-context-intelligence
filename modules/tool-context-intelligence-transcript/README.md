@@ -82,15 +82,24 @@ ID and cursor fields plus:
 ```
 
 `capture_directory` is the canonical absolute, non-symlink directory, so the result
-also discloses that trusted configured path. Limits remain 200 messages and 100,000
-content characters per tool call. Messages are not split or silently truncated.
+also discloses that trusted configured path. Limits are 200 messages and 200,000
+content characters per tool call, with optional `tail: true` for bounded reverse
+tail retrieval (cannot be combined with `after_event_line` or `after_event_lines`).
+When a reverse `tail` read omits earlier lines before the returned window, the page
+sets `earlier_omitted: true` and renders a `[TAIL | ...]` footer instead of
+`[END OF TRANSCRIPT ...]`. If the reverse scan hits the physical-line or issue cap
+before reaching line 1, the page also sets `scan_limit_reached: true` and
+`status: "partial"` (adding a `tail_scan_limit_reached` issue when issue-list
+capacity remains).
+Messages are not split or silently truncated.
 An individual message exceeding the requested budget returns `message_too_large`.
 Malformed or oversized event lines produce explicit `partial` pages with issues;
 a filled page alone is normal successful pagination. Both JSON and text preserve
 the original message strings. Provider-raw and tool payloads are not replayed.
 
 Each capture page also has independent fixed limits of **1,000 retained typed
-text parts** and **1,000 consumed physical lines**. These are not public settings.
+text parts**, **1,000 diagnostic issues**, and **100,000 consumed physical lines**.
+These are not public settings.
 The part limit is aggregate across the page, including valid empty text blocks;
 string content uses no typed-part slots. A whole message over 1,000 retained
 parts fails with `message_too_many_parts`, even when it is a later examined
@@ -128,7 +137,7 @@ block index. No semantic join is invented. Text rendering labels each block
 boundary outside the unchanged stored string. Character budgets count the sum
 of all returned text parts; empty text contributes zero characters but still uses
 a retained-part slot. Pagination is between **entire stored messages**, not
-individual blocks. The tool still caps content at 100,000 characters per call.
+individual blocks. The tool still caps content at 200,000 characters per call.
 
 Each persisted page adds payload-free `projection.omitted_messages` and
 `projection.omitted_blocks` counts for that page's consumed records. Intentional

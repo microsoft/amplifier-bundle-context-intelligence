@@ -3,10 +3,10 @@
 Digital Twin Universe (DTU) profiles for testing this bundle in isolated, realistic
 environments. Launched with [`amplifier-digital-twin`](https://github.com/microsoft/amplifier-bundle-digital-twin-universe).
 
-Per this repo's `AGENTS.md` ("Testing & what 'done' looks like"): green unit tests are
-the floor, not proof. Any change that crosses a **seam** — the client↔server boundary,
-networking, auth, or any agent / skill / mode / tool / hook / config edit — must be
-proven with a **real DTU run**, not a mock. These profiles are that harness.
+Follow [AGENTS.md](../../../AGENTS.md) to decide when to run a profile.
+Use a DTU with the evaluation harness for agent behavior changes, or a DTU
+as an isolated live backend for server integration checks. A local tool change
+alone needs real local evidence, not a DTU.
 
 ## How these DTUs verify (the principle)
 

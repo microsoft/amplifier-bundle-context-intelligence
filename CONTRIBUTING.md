@@ -35,23 +35,10 @@ uv sync
 
 ## Testing — the gates
 
-Unit tests are the floor, not the ceiling. Run and paste evidence for:
-
-```bash
-# module + top-level suites
-uv run pytest                      # in modules/tool-context-intelligence-query
-uv run pytest                      # in the repo root (tests/)
-uv run ruff check . && uv run ruff format --check .
-uv run pyright
-```
-
-**Real evidence on seams (this repo's signature rule).** Per `AGENTS.md`
-"Seam Awareness": a mock that *fabricates the boundary's response* (e.g. a fake
-server returning canned rows) is **not a gate** until it has been reconciled to real
-behavior. If your change touches a seam — the client↔server boundary, blob handling,
-tool/skill/config wiring — prove the **real** crossing (a live run against a real
-server, or a Digital Twin run), not just a passing mock. Live testing here has caught
-bugs that green mocks did not.
+Use the impact-based checks in [AGENTS.md](AGENTS.md). Test affected code
+and exercise changed integration boundaries directly. A local reader needs
+real files; a server contract needs a live backend. Summarize the results
+or link matching CI evidence rather than rerunning unrelated suites.
 
 ## Full bundle validation
 
@@ -90,8 +77,7 @@ If your change altered bundle structure, regenerate the diagram and commit it
 
 ## End-to-end (DTU) testing — dev dependencies
 
-Seam changes (mode / agent / skill / tool / hook / config / networking / auth) must be
-proven with a **real Digital Twin Universe (DTU) run**, and DTU structural/behavioural
+When the change calls for a Digital Twin Universe (DTU) run, structural/behavioural
 checks **load the bundle through the Amplifier CLI** (`amplifier bundle add` → activate
 `/context-intelligence` → drive a real session) — **not** by running `pytest` inside a
 container (that is a unit test in a different directory, not end-to-end).
@@ -105,10 +91,8 @@ Add them once before running the mode/seam profiles.
 
 ## Pull requests
 
-Open PRs against `main` and **populate every item in the PR template** from real
-evidence — paste it, or mark `N/A — <reason>`. Never pre-check a box you cannot back.
-State what you deliberately did **not** touch (e.g. the write-side hook fan-out for a
-read-side change).
+Open PRs against `main`. Include only the applicable evidence and any material
+gaps. Omit unrelated sections rather than filling out a list of `N/A` items.
 
 ## Capturing lessons
 
