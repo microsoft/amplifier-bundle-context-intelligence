@@ -1337,17 +1337,157 @@ def test_full_message_budget_still_bounds_a_long_diagnostic_stretch(tmp_path, mo
     assert [m.event_line for m in first.messages] == [1]
     assert first.status == "partial"
     assert [(issue.code, issue.event_line) for issue in first.issues] == [
-        ("malformed_json", line) for line in range(2, 1001)
+        ("malformed_json", line) for line in range(2, 1002)
     ]
     assert first.has_more
-    assert first.next_after_event_line == first.through_event_line == 1000
-    second = read(TranscriptRequest(after_event_line=1000, max_messages=1))
+    assert first.next_after_event_line == first.through_event_line == 1001
+    second = read(TranscriptRequest(after_event_line=1001, max_messages=1))
     assert [m.event_line for m in second.messages] == ([1003] if eligible_tail else [])
     assert [(issue.code, issue.event_line) for issue in second.issues] == [
-        ("malformed_json", 1001),
         ("malformed_json", 1002),
     ]
     assert second.status == "partial"
     assert second.through_event_line == (1003 if eligible_tail else 1002)
     assert not second.has_more
     assert second.next_after_event_line is None
+
+
+def test_forward_read_scans_past_1000_healthy_non_message_events(tmp_path):
+    """Healthy telemetry events between messages no longer stall forward reads every 1000 lines."""
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    (capture / "metadata.json").write_text(
+        json.dumps(
+            {
+                "format": "context-intelligence",
+                "version": "1.0.0",
+                "session_id": "sess-long",
+                "workspace": "/w",
+            }
+        )
+    )
+    lines = [
+        json.dumps(
+            {
+                "event": "prompt:submit",
+                "timestamp": "2026-09-15T10:00:00Z",
+                "data": {"prompt": "hi"},
+            }
+        ),
+        *[
+            json.dumps(
+                {
+                    "event": "content_block:delta",
+                    "timestamp": "2026-09-15T10:00:01Z",
+                    "data": {"delta": "x"},
+                }
+            )
+            for _ in range(2500)
+        ],
+        json.dumps(
+            {
+                "event": "prompt:complete",
+                "timestamp": "2026-09-15T10:00:02Z",
+                "data": {"response": "done"},
+            }
+        ),
+    ]
+    (capture / "events.jsonl").write_text("\n".join(lines) + "\n")
+    page = read_native_transcript(CaptureLocator.from_session_dir(capture), TranscriptRequest())
+    assert page.status == "complete"
+    assert not page.has_more
+    assert [(m.event_line, m.role, m.content) for m in page.messages] == [
+        (1, "user", "hi"),
+        (2502, "assistant", "done"),
+    ]
+
+
+@pytest.mark.parametrize("mode", ["ordinary", "configured", "persisted"])
+@pytest.mark.parametrize("trailing_newline", [True, False])
+def test_tail_read_returns_last_messages_across_small_reverse_chunks(
+    tmp_path, monkeypatch, mode, trailing_newline
+):
+    monkeypatch.setattr(native, "_REVERSE_CHUNK_BYTES", 17)
+    rows = []
+    for idx in range(1, 7):
+        if mode == "persisted":
+            rows.append(
+                json.dumps(
+                    {
+                        "role": "user" if idx % 2 else "assistant",
+                        "content": f"message-{idx}",
+                    }
+                )
+            )
+        else:
+            event_name = "prompt:submit" if idx % 2 else "prompt:complete"
+            field = "prompt" if idx % 2 else "response"
+            rows.append(
+                json.dumps(
+                    {
+                        "event": event_name,
+                        "timestamp": f"2026-09-15T10:00:0{idx}Z",
+                        "data": {field: f"message-{idx}"},
+                    }
+                )
+            )
+            rows.append(
+                json.dumps(
+                    {"event": "tool:post", "timestamp": f"2026-09-15T10:00:0{idx}Z", "data": {}}
+                )
+            )
+    raw = ("\n".join(rows) + ("\n" if trailing_newline else "")).encode("utf-8")
+    read = _physical_line_reader(tmp_path, raw, mode)
+    page = read(TranscriptRequest(tail=True, max_messages=2))
+    assert page.status == "complete"
+    assert not page.has_more
+    assert page.next_after_event_line is None
+    assert page.through_event_line == len(rows)
+    assert [(m.sequence, m.content) for m in page.messages] == [
+        (1, "message-5"),
+        (2, "message-6"),
+    ]
+    expected_lines = [5, 6] if mode == "persisted" else [9, 11]
+    assert [m.event_line for m in page.messages] == expected_lines
+
+
+def test_tail_rejects_after_event_line_and_handles_oversized_line(tmp_path):
+    with pytest.raises(NativeTranscriptError) as err:
+        read_native_transcript(
+            CaptureLocator.from_session_dir(tmp_path),
+            TranscriptRequest(tail=True, after_event_line=5),
+        )
+    assert err.value.code == "invalid_request"
+
+    capture = tmp_path / "capture"
+    capture.mkdir()
+    (capture / "metadata.json").write_text(
+        json.dumps(
+            {
+                "format": "context-intelligence",
+                "version": "1.0.0",
+                "session_id": "sess-oversize",
+                "workspace": "/w",
+            }
+        )
+    )
+    ok_line = (
+        json.dumps(
+            {
+                "event": "prompt:complete",
+                "timestamp": "2026-09-15T10:00:00Z",
+                "data": {"response": "ok"},
+            }
+        ).encode("utf-8")
+        + b"\n"
+    )
+    huge_line = b"x" * (native._MAX_EVENT_BYTES + 10) + b"\n"
+    (capture / "events.jsonl").write_bytes(huge_line + ok_line)
+    page = read_native_transcript(
+        CaptureLocator.from_session_dir(capture), TranscriptRequest(tail=True, max_messages=5)
+    )
+    assert page.status == "partial"
+    assert [(m.event_line, m.content) for m in page.messages] == [(2, "ok")]
+    assert [(i.code, i.event_line) for i in page.issues] == [
+        ("event_too_large_or_invalid_encoding", 1)
+    ]

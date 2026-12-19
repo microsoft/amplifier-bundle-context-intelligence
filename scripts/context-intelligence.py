@@ -437,7 +437,7 @@ def cmd_transcript(args: argparse.Namespace) -> int:
         return 2
     if len(cursors) == 1 and len(args.session_dir) > 1:
         cursors *= len(args.session_dir)
-    per_session_chars = min(args.max_content_chars, 100_000 // len(args.session_dir))
+    per_session_chars = min(args.max_content_chars, 200_000 // len(args.session_dir))
     pages = []
     try:
         for session_dir, cursor in zip(args.session_dir, cursors, strict=True):
@@ -448,6 +448,7 @@ def cmd_transcript(args: argparse.Namespace) -> int:
                     max_messages=args.max_messages,
                     max_content_chars=per_session_chars,
                     timestamp_every_seconds=args.timestamp_every_seconds,
+                    tail=getattr(args, "tail", False),
                 ),
             )
             pages.append(page)
@@ -633,6 +634,9 @@ def main(argv: list[str] | None = None) -> int:
         help="Native context-intelligence capture directory (repeat for multiple sessions).",
     )
     transcript_p.add_argument("--after-event-line", action="append", type=int, metavar="N")
+    transcript_p.add_argument(
+        "--tail", action="store_true", help="Read the most recent messages from EOF backwards."
+    )
     transcript_p.add_argument("--max-messages", type=int, default=50, metavar="N")
     transcript_p.add_argument("--max-content-chars", type=int, default=50_000, metavar="N")
     transcript_p.add_argument("--timestamp-every-seconds", type=int, default=300, metavar="N")

@@ -229,12 +229,42 @@ async def test_hook_fallback_finds_only_the_literal_matching_session_directory(t
 async def test_tool_rejects_content_limit_above_total_limit(tmp_path) -> None:
     tool = SessionTranscriptTool(_coordinator("session-123", _capture(tmp_path)))
 
-    result = await tool.execute({"max_content_chars": 100_001})
+    result = await tool.execute({"max_content_chars": 200_001})
 
-    assert tool.input_schema["properties"]["max_content_chars"]["maximum"] == 100_000
+    assert tool.input_schema["properties"]["max_content_chars"]["maximum"] == 200_000
     assert result.success is False
     assert isinstance(result.error, dict)
     assert result.error["type"] == "invalid_request"
+
+
+async def test_tool_tail_reads_recent_messages_and_rejects_cursor_mix(tmp_path) -> None:
+    capture = _capture(tmp_path)
+    with (capture / "events.jsonl").open("a") as stream:
+        for i in range(2, 6):
+            stream.write(
+                json.dumps(
+                    {
+                        "event": "prompt:complete",
+                        "timestamp": f"2026-09-15T10:00:0{i}Z",
+                        "data": {"response": f"reply-{i}"},
+                    }
+                )
+                + "\n"
+            )
+    tool = SessionTranscriptTool(_coordinator("session-123", capture))
+
+    result = await tool.execute({"tail": True, "max_messages": 2, "format": "text"})
+    assert result.success is True
+    assert isinstance(result.output, dict)
+    page = result.output["sessions"][0]
+    assert [m["content"] for m in page["messages"]] == ["reply-4", "reply-5"]
+    assert page["has_more"] is False
+    assert "reply-5" in result.output["text"]
+
+    bad = await tool.execute({"tail": True, "after_event_line": 1})
+    assert bad.success is False
+    assert isinstance(bad.error, dict)
+    assert bad.error["type"] == "invalid_request"
 
 
 def _local_tool(base_path: Path, current_session_id: str = "current-session"):
@@ -635,7 +665,8 @@ async def test_host_config_mutations_cannot_authorize_a_new_alias_or_path(tmp_pa
         {"after_event_line": True},
         {"after_event_line": -1},
         {"max_messages": 201},
-        {"max_content_chars": 100_001},
+        {"max_content_chars": 200_001},
+        {"tail": True, "after_event_line": 1},
     ],
 )
 async def test_configured_bounds_fail_before_filesystem_read(tmp_path, monkeypatch, bounds):

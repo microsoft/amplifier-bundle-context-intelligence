@@ -26,7 +26,7 @@ from context_intelligence.session_ids import (
 _CAPTURE_RESOLVER_CAPABILITY = "context_intelligence.capture_resolver"
 _HOOK_RESOLVER_CAPABILITY = "context_intelligence.hook_config_resolver"
 _MAX_SESSIONS_PER_REQUEST = 3
-_MAX_TOTAL_CONTENT_CHARS = 100_000
+_MAX_TOTAL_CONTENT_CHARS = 200_000
 # A spawned sub-agent's capture directory is named `{parent_session_id}_{agent}`,
 # so every session ID is a strict prefix of every capture it spawned. Prefix
 # lookup must never let a derived capture stand in for the session that names it.
@@ -98,6 +98,15 @@ class SessionTranscriptTool:
                     "description": (
                         "Per-session pagination cursors. Required instead of after_event_line "
                         "when requesting more than one session."
+                    ),
+                },
+                "tail": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": (
+                        "Read the most recent messages from the end of the transcript (up to "
+                        "max_messages and max_content_chars). Cannot be combined with "
+                        "after_event_line or after_event_lines."
                     ),
                 },
                 "max_messages": {"type": "integer", "minimum": 1, "maximum": 200, "default": 50},
@@ -313,6 +322,16 @@ class SessionTranscriptTool:
             max_messages = input_data.get("max_messages", 50)
             max_content_chars = input_data.get("max_content_chars", 50_000)
             timestamp_every_seconds = input_data.get("timestamp_every_seconds", 300)
+            tail = input_data.get("tail", False)
+            if not isinstance(tail, bool):
+                raise NativeTranscriptError("invalid_request", "tail must be a boolean")
+            if tail and (
+                "after_event_lines" in input_data or input_data.get("after_event_line", 0) != 0
+            ):
+                raise NativeTranscriptError(
+                    "invalid_request",
+                    "tail cannot be combined with after_event_line or after_event_lines",
+                )
             if (
                 not isinstance(max_content_chars, int)
                 or isinstance(max_content_chars, bool)
@@ -331,6 +350,7 @@ class SessionTranscriptTool:
                     max_messages=max_messages,
                     max_content_chars=per_session_chars,
                     timestamp_every_seconds=timestamp_every_seconds,
+                    tail=tail,
                 )
                 pages.append(
                     read_configured_capture(capture, request)
