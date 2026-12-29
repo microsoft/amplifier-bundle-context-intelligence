@@ -37,8 +37,9 @@ CONTEXT_INTELLIGENCE_ROOT="${AMPLIFIER_CONTEXT_INTELLIGENCE_BASE_PATH:-$HOME/.am
 
 ```
 $CONTEXT_INTELLIGENCE_ROOT/{project-slug}/sessions/{session_id}/context-intelligence/
-├── events.jsonl      # one JSON object per line, append-only
-└── metadata.json     # session metadata, written on start, updated on end
+├── events.jsonl          # one JSON object per line, append-only
+├── metadata.json         # session metadata, written on start, updated on end
+└── provider-payloads/    # optional: externalized redacted raw LLM wire payloads (<sha256>.json, 12h TTL by default)
 ```
 
 - `$CONTEXT_INTELLIGENCE_ROOT` — resolved from the idiom `"${AMPLIFIER_CONTEXT_INTELLIGENCE_BASE_PATH:-$HOME/.amplifier/projects}"` (unset → legacy default). **Relocation is reader-visible ONLY via this env var.** The hook's `config.base_path` moves where the *writer* stores captures, but readers (this skill, `discover.py`, the recipe) resolve the root solely from the env var — so always relocate via `AMPLIFIER_CONTEXT_INTELLIGENCE_BASE_PATH`, not `config.base_path` alone, or readers will look in the wrong place.
@@ -286,6 +287,41 @@ grep -n '"event":"orchestrator:error"\|"event":"tool:error"' events.jsonl | cut 
 ```bash
 sed -n '42p' events.jsonl | jq -c '{event, workspace, ts: .timestamp}'
 ```
+
+### Resolve externalized raw LLM wire payloads (`provider-payloads/`)
+
+When Amplifier's host redaction hook captures `llm:request`, `llm:response`, `llm:error`, or
+`provider:token_count:raw` events with a private capture directory, raw wire bodies (`raw`,
+`raw_request`, `raw_response`) are externalized out of inline `events.jsonl` into sibling
+`provider-payloads/<sha256>.json` files (retained for 12 hours by default) and referenced from
+`data.provider_payloads`:
+
+```bash
+# Run from the session's context-intelligence/ directory.
+# List recent LLM calls and their externalized payload pointers:
+jq -c 'select(.event == "llm:request" or .event == "llm:response") | {event, ts: .timestamp, model: .data.model, payloads: .data.provider_payloads}' events.jsonl | tail -n 10
+
+# Inspect all externalized payloads referenced by a specific event line (bounded summary first):
+PAYLOAD_DIR="provider-payloads"
+sed -n '42p' events.jsonl \
+  | jq -r '.data.provider_payloads // {} | to_entries[] | "\(.key)\t\(.value.sha256 // "")"' \
+  | while IFS=$'\t' read -r key sha; do
+      if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "$key: invalid or missing digest"
+      elif [ -f "$PAYLOAD_DIR/$sha.json" ]; then
+        echo "$key ($sha): $(jq -c 'if type == "object" then keys else type end' "$PAYLOAD_DIR/$sha.json")"
+      else
+        echo "$key ($sha): payload file unavailable (expired or omitted from copy)"
+      fi
+    done
+```
+
+If a referenced `<sha256>.json` file is absent, the raw wire body is unavailable on this host
+(for example, expired past its retention window or excluded when copying the capture). Structured
+event fields (`usage`, `model`, `request_capture`, tool calls, errors) remain intact in
+`events.jsonl`. Conversation messages are unaffected: they live in Foundation's separate
+`transcript.jsonl` in the session root (one level above `context-intelligence/`, and not
+relocated by `AMPLIFIER_CONTEXT_INTELLIGENCE_BASE_PATH`); read them with `session_transcript`.
 
 ### Count events by type in a session
 
