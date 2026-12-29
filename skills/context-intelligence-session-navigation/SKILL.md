@@ -319,7 +319,9 @@ sed -n '42p' events.jsonl \
 If a referenced `<sha256>.json` file is absent, the raw wire body is unavailable on this host
 (for example, expired past its retention window or excluded when copying the capture). Structured
 event fields (`usage`, `model`, `request_capture`, tool calls, errors) remain intact in
-`events.jsonl`, and conversation messages remain intact in the sibling `transcript.jsonl`.
+`events.jsonl`. Conversation messages are unaffected: they live in Foundation's separate
+`transcript.jsonl` in the session root (one level above `context-intelligence/`, and not
+relocated by `AMPLIFIER_CONTEXT_INTELLIGENCE_BASE_PATH`); read them with `session_transcript`.
 
 ### Count events by type in a session
 
