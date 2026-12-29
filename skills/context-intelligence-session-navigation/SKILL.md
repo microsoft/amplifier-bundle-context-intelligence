@@ -291,25 +291,35 @@ sed -n '42p' events.jsonl | jq -c '{event, workspace, ts: .timestamp}'
 ### Resolve externalized raw LLM wire payloads (`provider-payloads/`)
 
 When Amplifier's host redaction hook captures `llm:request`, `llm:response`, `llm:error`, or
-`provider:token_count:raw` events, raw wire bodies (`raw`, `raw_request`, `raw_response`) are
-externalized out of inline `events.jsonl` into sibling `provider-payloads/<sha256>.json` files
-(retained for 12 hours by default) and referenced from `data.provider_payloads`:
+`provider:token_count:raw` events with a private capture directory, raw wire bodies (`raw`,
+`raw_request`, `raw_response`) are externalized out of inline `events.jsonl` into sibling
+`provider-payloads/<sha256>.json` files (retained for 12 hours by default) and referenced from
+`data.provider_payloads`:
 
 ```bash
-# List recent LLM calls and their externalized payload pointers
+# Run from the session's context-intelligence/ directory.
+# List recent LLM calls and their externalized payload pointers:
 jq -c 'select(.event == "llm:request" or .event == "llm:response") | {event, ts: .timestamp, model: .data.model, payloads: .data.provider_payloads}' events.jsonl | tail -n 10
 
-# Inspect a specific externalized payload safely (bounded keys/summary first — never cat megabytes)
-PAYLOAD_DIR="${EVENTS_PATH%/events.jsonl}/provider-payloads"
-SHA=$(sed -n '42p' events.jsonl | jq -r '.data.provider_payloads.raw.sha256 // .data.provider_payloads.raw_request.sha256 // .data.provider_payloads.raw_response.sha256 // empty')
-if [ -n "$SHA" ] && [ -f "$PAYLOAD_DIR/$SHA.json" ]; then
-  jq 'keys' "$PAYLOAD_DIR/$SHA.json"
-fi
+# Inspect all externalized payloads referenced by a specific event line (bounded summary first):
+PAYLOAD_DIR="provider-payloads"
+sed -n '42p' events.jsonl \
+  | jq -r '.data.provider_payloads // {} | to_entries[] | "\(.key)\t\(.value.sha256 // "")"' \
+  | while IFS=$'\t' read -r key sha; do
+      if [[ ! "$sha" =~ ^[0-9a-f]{64}$ ]]; then
+        echo "$key: invalid or missing digest"
+      elif [ -f "$PAYLOAD_DIR/$sha.json" ]; then
+        echo "$key ($sha): $(jq -c 'if type == "object" then keys else type end' "$PAYLOAD_DIR/$sha.json")"
+      else
+        echo "$key ($sha): payload file unavailable (expired or omitted from copy)"
+      fi
+    done
 ```
 
-If the referenced `<sha256>.json` file is absent, the raw wire body has expired past its retention
-window; structured event fields (`usage`, `model`, `request_capture`, tool calls, errors, and
-`transcript.jsonl`) remain intact in `events.jsonl`.
+If a referenced `<sha256>.json` file is absent, the raw wire body is unavailable on this host
+(for example, expired past its retention window or excluded when copying the capture). Structured
+event fields (`usage`, `model`, `request_capture`, tool calls, errors) remain intact in
+`events.jsonl`, and conversation messages remain intact in the sibling `transcript.jsonl`.
 
 ### Count events by type in a session
 

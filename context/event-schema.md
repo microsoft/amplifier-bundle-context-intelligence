@@ -72,14 +72,14 @@ This section describes observed current HookRegistry and CI-handler mechanics, n
 
 When `session.raw: true` or Amplifier's provider request recording is enabled, certain events carry raw API wire payloads (which can be **megabytes** in size).
 
-- **Externalized storage (`data.provider_payloads`):** Amplifier's host redaction hook pops `raw`, `raw_request`, and `raw_response` out of inline `llm:request`, `llm:response`, `llm:error`, and `provider:token_count:raw` events and stores the redacted, image-fingerprinted copy in sibling `provider-payloads/<sha256>.json` files beside `events.jsonl`, leaving a compact `data.provider_payloads.<key> = {"sha256": ..., "bytes": ..., "redacted": true, "truncated": ...}` pointer on the event line (files expire automatically after 12 hours by default).
+- **Externalized storage (`data.provider_payloads`):** Amplifier's host redaction hook pops `raw`, `raw_request`, and `raw_response` out of inline `llm:request`, `llm:response`, `llm:error`, and `provider:token_count:raw` events (when a private capture directory is configured) and stores the redacted, image-fingerprinted copy in sibling `provider-payloads/<sha256>.json` files beside `events.jsonl`, leaving a compact `data.provider_payloads.<key> = {"sha256": ..., "bytes": ..., "redacted": true, "truncated": ..., "limit_chars": ...}` pointer on the event line (files expire automatically after 12 hours by default). If storage fails, the hook sets `data.provider_payload_unavailable: true` without emitting a pointer.
 - **Legacy / CLI inline `raw`:** Older captures or hosts without a private capture directory may still carry `data.raw` inline.
 
 **Events that may carry `raw` or `provider_payloads`:**
 - `llm:request` — full API request params
 - `llm:response` — full API response body
 - `llm:error` — failed request/response diagnostic bodies
-- `provider:token_count:raw` — failed token-count diagnostic bodies (always externalized)
+- `provider:token_count:raw` — failed token-count diagnostic bodies (never inline)
 - `session:start`, `session:fork`, `session:resume` — full config/mount plan
 
 See Part 7 for payload size guidance.
