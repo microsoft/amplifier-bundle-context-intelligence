@@ -68,13 +68,18 @@ At session creation, the session setup registers `session_id` and `parent_id` as
 
 This section describes observed current HookRegistry and CI-handler mechanics, not an immutability contract or a change to capture behavior.
 
-### The `raw` Field
+### The `raw` Field and Externalized `provider_payloads`
 
-When `session.raw: true` is configured, certain events include an optional `raw` field inside `data` containing the complete, untruncated API payload. This field can be **megabytes** in size.
+When `session.raw: true` or Amplifier's provider request recording is enabled, certain events carry raw API wire payloads (which can be **megabytes** in size).
 
-**Events that may carry `raw`:**
+- **Externalized storage (`data.provider_payloads`):** Amplifier's host redaction hook pops `raw`, `raw_request`, and `raw_response` out of inline `llm:request`, `llm:response`, `llm:error`, and `provider:token_count:raw` events and stores the redacted, image-fingerprinted copy in sibling `provider-payloads/<sha256>.json` files beside `events.jsonl`, leaving a compact `data.provider_payloads.<key> = {"sha256": ..., "bytes": ..., "redacted": true, "truncated": ...}` pointer on the event line (files expire automatically after 12 hours by default).
+- **Legacy / CLI inline `raw`:** Older captures or hosts without a private capture directory may still carry `data.raw` inline.
+
+**Events that may carry `raw` or `provider_payloads`:**
 - `llm:request` — full API request params
 - `llm:response` — full API response body
+- `llm:error` — failed request/response diagnostic bodies
+- `provider:token_count:raw` — failed token-count diagnostic bodies (always externalized)
 - `session:start`, `session:fork`, `session:resume` — full config/mount plan
 
 See Part 7 for payload size guidance.

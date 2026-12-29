@@ -37,8 +37,9 @@ CONTEXT_INTELLIGENCE_ROOT="${AMPLIFIER_CONTEXT_INTELLIGENCE_BASE_PATH:-$HOME/.am
 
 ```
 $CONTEXT_INTELLIGENCE_ROOT/{project-slug}/sessions/{session_id}/context-intelligence/
-├── events.jsonl      # one JSON object per line, append-only
-└── metadata.json     # session metadata, written on start, updated on end
+├── events.jsonl          # one JSON object per line, append-only
+├── metadata.json         # session metadata, written on start, updated on end
+└── provider-payloads/    # optional: externalized redacted raw LLM wire payloads (<sha256>.json, 12h TTL by default)
 ```
 
 - `$CONTEXT_INTELLIGENCE_ROOT` — resolved from the idiom `"${AMPLIFIER_CONTEXT_INTELLIGENCE_BASE_PATH:-$HOME/.amplifier/projects}"` (unset → legacy default). **Relocation is reader-visible ONLY via this env var.** The hook's `config.base_path` moves where the *writer* stores captures, but readers (this skill, `discover.py`, the recipe) resolve the root solely from the env var — so always relocate via `AMPLIFIER_CONTEXT_INTELLIGENCE_BASE_PATH`, not `config.base_path` alone, or readers will look in the wrong place.
@@ -286,6 +287,29 @@ grep -n '"event":"orchestrator:error"\|"event":"tool:error"' events.jsonl | cut 
 ```bash
 sed -n '42p' events.jsonl | jq -c '{event, workspace, ts: .timestamp}'
 ```
+
+### Resolve externalized raw LLM wire payloads (`provider-payloads/`)
+
+When Amplifier's host redaction hook captures `llm:request`, `llm:response`, `llm:error`, or
+`provider:token_count:raw` events, raw wire bodies (`raw`, `raw_request`, `raw_response`) are
+externalized out of inline `events.jsonl` into sibling `provider-payloads/<sha256>.json` files
+(retained for 12 hours by default) and referenced from `data.provider_payloads`:
+
+```bash
+# List recent LLM calls and their externalized payload pointers
+jq -c 'select(.event == "llm:request" or .event == "llm:response") | {event, ts: .timestamp, model: .data.model, payloads: .data.provider_payloads}' events.jsonl | tail -n 10
+
+# Inspect a specific externalized payload safely (bounded keys/summary first — never cat megabytes)
+PAYLOAD_DIR="${EVENTS_PATH%/events.jsonl}/provider-payloads"
+SHA=$(sed -n '42p' events.jsonl | jq -r '.data.provider_payloads.raw.sha256 // .data.provider_payloads.raw_request.sha256 // .data.provider_payloads.raw_response.sha256 // empty')
+if [ -n "$SHA" ] && [ -f "$PAYLOAD_DIR/$SHA.json" ]; then
+  jq 'keys' "$PAYLOAD_DIR/$SHA.json"
+fi
+```
+
+If the referenced `<sha256>.json` file is absent, the raw wire body has expired past its retention
+window; structured event fields (`usage`, `model`, `request_capture`, tool calls, errors, and
+`transcript.jsonl`) remain intact in `events.jsonl`.
 
 ### Count events by type in a session
 
